@@ -1,8 +1,8 @@
 // src/pages/Complaints.jsx
-import { useState, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Badge, Btn, Chips, Empty, Table, Page } from "../components/ui";
-import { tempComplaints } from "../data";
+import { Badge, Btn, Chips, Empty, Table, Page, Skel } from "../components/ui";
+import { api } from "../api";
 
 const Search = ({ v, set, ph }) => (
   <input
@@ -26,22 +26,65 @@ const Link2 = ({ to, children }) => (
 export function Complaints() {
   const [q, setQ] = useState("");
   const [f, setF] = useState("قيد الانتظار");
+  const [list, setList] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    Promise.all([
+      api.getComplaints(),
+      new Promise((resolve) => setTimeout(resolve, 450)),
+    ])
+      .then(([body]) => {
+        if (!active) return;
+        const complaints = Array.isArray(body)
+          ? body
+          : body?.results || body?.data || body?.complaints || [];
+        setList(
+          complaints.map((c) => ({
+            id: c.id ?? c.complaint_id,
+            from:
+              c.from ??
+              c.passenger_name ??
+              c.user_name ??
+              c.user ??
+              "راكب غير محدد",
+            cat: c.cat ?? c.category ?? "عامة",
+            type: c.type ?? c.category ?? "شكوى",
+            ref: c.ref ?? c.reference ?? c.tx ?? c.transaction_id ?? "—",
+            date: c.date ?? c.created_at ?? c.time ?? "—",
+            status: c.status ?? c.state ?? "قيد الانتظار",
+            description: c.description ?? "",
+          })),
+        );
+        setErrorMsg("");
+      })
+      .catch(
+        (error) => active && setErrorMsg(error.message || "تعذر تحميل الشكاوى"),
+      )
+      .finally(() => active && setLoading(false));
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const pendingCount = useMemo(
-    () => tempComplaints.filter((c) => c.status === "قيد الانتظار").length,
-    [],
+    () => list.filter((c) => c.status === "قيد الانتظار").length,
+    [list],
   );
 
   const rows = useMemo(
     () =>
-      tempComplaints.filter(
+      list.filter(
         (c) =>
           (String(c.id) + c.from + c.type + (c.ref || ""))
             .toLowerCase()
             .includes(q.trim().toLowerCase()) &&
           (f === "الكل" || c.status === f || c.cat === f),
       ),
-    [q, f],
+    [list, q, f],
   );
 
   const isFiltering = q.trim() !== "" || f !== "الكل";
@@ -49,22 +92,45 @@ export function Complaints() {
   return (
     <Page
       title="الشكاوى"
-      sub={`${pendingCount} قيد الانتظار · ${tempComplaints.length} إجمالي`}
+      sub={
+        loading
+          ? "جارٍ تحميل الشكاوى..."
+          : `${pendingCount} قيد الانتظار · ${list.length} إجمالي`
+      }
     >
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <Search
-          v={q}
-          set={setQ}
-          ph="ابحث برقم الشكوى أو اسم الراكب أو النوع..."
-        />
-        <Chips
-          items={["الكل", "قيد الانتظار", "مالية", "عامة", "مغلقة"]}
-          value={f}
-          onChange={setF}
-        />
-      </div>
+      {errorMsg && (
+        <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">
+          {errorMsg}
+        </div>
+      )}
 
-      {rows.length > 0 ? (
+      {!loading && list.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <Search
+            v={q}
+            set={setQ}
+            ph="ابحث برقم الشكوى أو اسم الراكب أو النوع..."
+          />
+          <Chips
+            items={["الكل", "قيد الانتظار", "مالية", "عامة", "مغلقة"]}
+            value={f}
+            onChange={setF}
+          />
+        </div>
+      )}
+
+      {loading ? (
+        <div className="overflow-hidden rounded-xl border border-line bg-white">
+          <div className="h-11 border-b border-line bg-slate-50 px-4 text-sm font-semibold text-slate-500 flex items-center">
+            جاري تحميل الشكاوى...
+          </div>
+          {[0, 1, 2, 3, 4].map((i) => (
+            <div key={i} className="border-b border-line p-3 last:border-0">
+              <Skel className="h-6 w-full" />
+            </div>
+          ))}
+        </div>
+      ) : rows.length > 0 ? (
         <Table
           cols={[
             "الرقم",

@@ -1,31 +1,93 @@
 // src/pages/LineEdit.jsx
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Btn, Card, Field, Page } from "../components/ui";
+import { Btn, Card, Field, Page, Skel } from "../components/ui";
 import { MapView } from "../components/MapView";
-import { tempLines, setTempLines, stops as defaultStops } from "../data";
+import { api } from "../api";
+
+const isNum = (v) => Number.isFinite(Number(v));
 
 export function LineEdit() {
   const { id } = useParams();
   const go = useNavigate();
   const isNew = id === "new";
 
-  const existingLine = !isNew
-    ? tempLines.find((l) => l.id === +id) || tempLines[0]
-    : null;
-
-  const lineId = isNew ? tempLines.length + 1 : existingLine.id;
-
-  const [name, setName] = useState(isNew ? "" : existingLine.name);
-  const [fare, setFare] = useState(isNew ? 1500 : existingLine.fare);
-  const [st, setSt] = useState(
-    isNew ? [] : existingLine.stopsList || defaultStops,
-  );
-
+  const [lineData, setLineData] = useState({
+    id: null,
+    name: "",
+    fare: 1500,
+    stopsList: [],
+    buses: 0,
+    path: [],
+  });
+  const [loading, setLoading] = useState(!isNew);
+  const [error, setError] = useState(null);
+  const [name, setName] = useState("");
+  const [fare, setFare] = useState(1500);
+  const [st, setSt] = useState([]);
   const [addingStop, setAddingStop] = useState(false);
   const [newStopName, setNewStopName] = useState("");
   const [showDeleteBanner, setShowDeleteBanner] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [liveBuses, setLiveBuses] = useState([]);
+
+  useEffect(() => {
+    if (isNew) {
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    Promise.all([
+      api.getLine(id),
+      api.getLiveTracking(),
+      new Promise((resolve) => setTimeout(resolve, 450)),
+    ])
+      .then(([data, trackingBody]) => {
+        if (!data) throw new Error("خط غير موجود");
+        const stopObjs = Array.isArray(data.stops)
+          ? data.stops.map((stop) => ({
+              name: stop?.name || String(stop),
+              lat: isNum(stop?.lat) ? Number(stop.lat) : null,
+              lng: isNum(stop?.lng) ? Number(stop.lng) : null,
+            }))
+          : [];
+
+        setLineData({
+          ...data,
+          stopsList: stopObjs,
+          buses: data.busesCount ?? data.buses ?? 0,
+        });
+        setName(data.name || "");
+        setFare(data.fare ?? 1500);
+        setSt(stopObjs);
+
+        const tracking = Array.isArray(trackingBody)
+          ? trackingBody
+          : trackingBody?.active_buses ||
+            trackingBody?.buses ||
+            trackingBody?.data ||
+            [];
+        setLiveBuses(
+          tracking
+            .filter((bus) => !data.name || bus.line === data.name)
+            .map((bus) => ({
+              id: bus.bus_id ?? bus.id,
+              pos: [bus.lat, bus.lng],
+              on: true,
+              plate: bus.plate,
+            }))
+            .filter((bus) => isNum(bus.pos[0]) && isNum(bus.pos[1])),
+        );
+        setError(null);
+      })
+      .catch((fetchError) =>
+        setError(fetchError.message || "فشل في تحميل بيانات الخط."),
+      )
+      .finally(() => setLoading(false));
+  }, [id, isNew]);
+
+  const lineId = lineData?.id;
 
   const move = (i, d) =>
     setSt((s) => {
@@ -36,34 +98,33 @@ export function LineEdit() {
       return n;
     });
 
-  const removeStop = (index) => {
+  const removeStop = (index) =>
     setSt((s) => s.filter((_, idx) => idx !== index));
-  };
 
   const handleAddStop = () => {
     const trimmed = newStopName.trim();
     if (!trimmed) return;
-    if (st.includes(trimmed)) {
+    if (st.some((x) => x.name === trimmed)) {
       setErrorMsg("هذه المحطة مضافة مسبقاً في هذا الخط!");
       return;
     }
     setErrorMsg("");
-    setSt((prev) => [...prev, trimmed]);
+    setSt((prev) => [...prev, { name: trimmed, lat: null, lng: null }]);
     setNewStopName("");
     setAddingStop(false);
   };
 
-  const executeDelete = () => {
-    const filtered = tempLines.filter((l) => l.id !== lineId);
-    const reindexed = filtered.map((l, idx) => ({
-      ...l,
-      id: idx + 1,
-    }));
-    setTempLines(reindexed);
-    go("/lines");
+  const executeDelete = async () => {
+    try {
+      await api.deleteLine(lineId);
+      go("/lines");
+    } catch (deleteError) {
+      setShowDeleteBanner(false);
+      setErrorMsg(deleteError.message || "فشل في حذف الخط.");
+    }
   };
 
-  const handleSave = (targetStatus) => {
+  const handleSave = async (targetStatus) => {
     if (!name.trim()) {
       setErrorMsg("يرجى إدخال اسم الخط أولاً قبل الحفظ.");
       return;
@@ -72,35 +133,91 @@ export function LineEdit() {
       setErrorMsg("يرجى إدخال سعر تعرفة صحيح.");
       return;
     }
+
     setErrorMsg("");
-
-    const updatedLineObj = {
-      id: lineId,
-      name: name.trim(),
-      fare: Number(fare),
-      stops: st.length,
-      stopsList: st,
-      buses: isNew ? 0 : existingLine.buses,
-      status: targetStatus,
-    };
-
-    const updatedList = isNew
-      ? [...tempLines, updatedLineObj]
-      : tempLines.map((l) => (l.id === lineId ? updatedLineObj : l));
-
-    const normalizedList = updatedList.map((l, idx) => ({
-      ...l,
-      id: idx + 1,
+    const stops = st.map((stop, index) => ({
+      name: stop.name,
+      lat: isNum(stop.lat) ? Number(stop.lat) : 34.718 + index * 0.003,
+      lng: isNum(stop.lng) ? Number(stop.lng) : 36.7 + index * 0.004,
+      order: index + 1,
     }));
 
-    setTempLines(normalizedList);
-    go("/lines");
+    const hasNewStop = st.some((stop) => !isNum(stop.lat) || !isNum(stop.lng));
+    const existingPath =
+      Array.isArray(lineData?.path) && lineData.path.length > 0
+        ? lineData.path
+        : null;
+
+    const payload = {
+      name: name.trim(),
+      fare: Number(fare),
+      status: targetStatus,
+      path:
+        !isNew && !hasNewStop && existingPath
+          ? existingPath
+          : stops.map((stop) => [stop.lat, stop.lng]),
+      stops,
+    };
+
+    try {
+      if (isNew) await api.createLine(payload);
+      else await api.updateLine(lineId, payload);
+      go("/lines");
+    } catch (saveError) {
+      setErrorMsg(saveError.message || "فشل في حفظ بيانات الخط.");
+    }
   };
+
+  const mapRoute = useMemo(() => {
+    if (Array.isArray(lineData?.path) && lineData.path.length > 0) {
+      return lineData.path;
+    }
+    const fromStops = st
+      .filter((stop) => isNum(stop?.lat) && isNum(stop?.lng))
+      .map((stop) => [Number(stop.lat), Number(stop.lng)]);
+    if (fromStops.length > 0) return fromStops;
+
+    if (Array.isArray(lineData?.stops)) {
+      return lineData.stops
+        .filter((stop) => isNum(stop?.lat) && isNum(stop?.lng))
+        .map((stop) => [Number(stop.lat), Number(stop.lng)]);
+    }
+    return [];
+  }, [lineData, st]);
+
+  if (loading) {
+    return (
+      <Page
+        title={isNew ? "إضافة خط جديد" : "تعديل الخط"}
+        sub="جارٍ تحميل بيانات الخط..."
+      >
+        <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
+          <Skel className="h-96" />
+          <div className="space-y-4">
+            <Skel className="h-32" />
+            <Skel className="h-44" />
+          </div>
+        </div>
+      </Page>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="my-4 max-w-2xl rounded-lg border border-red-300 bg-red-50 p-4 text-red-800">
+        {error}
+      </div>
+    );
+  }
 
   return (
     <Page
-      title={isNew ? "إضافة خط جديد" : `تعديل خط: ${name || existingLine.name}`}
-      sub={`رقم الخط #${lineId} · ${st.length} محطات`}
+      title={isNew ? "إضافة خط جديد" : `تعديل خط: ${name || lineData.name}`}
+      sub={
+        isNew
+          ? `${st.length} محطات`
+          : `رقم الخط #${lineId} · ${st.length} محطات`
+      }
       actions={
         <>
           <Btn variant="lime" onClick={() => handleSave("منشور")}>
@@ -132,9 +249,7 @@ export function LineEdit() {
             </span>
             <span>
               هل تريدين حذف خط{" "}
-              <strong className="text-lime">
-                «{name || existingLine?.name}»
-              </strong>{" "}
+              <strong className="text-lime">«{name || lineData?.name}»</strong>{" "}
               نهائياً؟
             </span>
           </div>
@@ -172,19 +287,12 @@ export function LineEdit() {
 
       <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
         <Card title="مسار الخط">
-          <MapView className="h-96" />
+          <MapView className="h-96" route={mapRoute} buses={liveBuses} />
         </Card>
 
         <div className="space-y-4">
           <Card title="بيانات الخط ">
             <div className="space-y-3">
-              <Field label="رقم الخط (تلقائي)">
-                <input
-                  className="inp bg-slate-50 text-slate-500"
-                  value={lineId}
-                  readOnly
-                />
-              </Field>
               <Field label="اسم الخط">
                 <input
                   className="inp"
@@ -216,11 +324,11 @@ export function LineEdit() {
               <ol className="space-y-2 text-sm">
                 {st.map((s, i) => (
                   <li
-                    key={`${s}-${i}`}
+                    key={`${s.name}-${i}`}
                     className="flex items-center justify-between rounded-lg border border-line px-3 py-2"
                   >
                     <span>
-                      {i + 1}. {s}
+                      {i + 1}. {s.name}
                     </span>
                     <span className="flex items-center gap-1">
                       <button

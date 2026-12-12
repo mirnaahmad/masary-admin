@@ -1,35 +1,26 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Btn, Field } from "../components/ui";
+import { api } from "../api";
 
 export function Login() {
   const go = useNavigate();
-  
+
   const [u, setU] = useState("admin.homs");
   const [p, setP] = useState("");
   const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
 
-  const submit = (e) => {
+  const submit = async (e) => {
     e.preventDefault();
 
-  
     if (u.trim() === "" || p.trim() === "") {
       setErr("الرجاء تعبئة جميع الحقول المطلوبة");
       return;
     }
 
-    const usernameRegex = /^[a-zA-Z][a-zA-Z0-9._]{3,}$/;
-    
-  
     if (u.length < 4) {
       setErr("اسم المستخدم قصير، يجب ألا يقل عن 4 محارف");
-      return;
-    }
-
-   
-    const firstCharPattern = /^[a-zA-Z]/;
-    if (!firstCharPattern.test(u)) {
-      setErr("اسم المستخدم يجب ألا يبدأ برقم أو محرف مميز");
       return;
     }
 
@@ -39,7 +30,27 @@ export function Login() {
     }
 
     setErr("");
-    go("/");
+    setBusy(true);
+
+    try {
+      if (!import.meta.env.VITE_API_URL) {
+        go("/");
+        return;
+      }
+
+      const result = await api.login(u.trim(), p);
+      if (!result?.ok || !result.token) {
+        throw new Error(result?.message || "تعذر تسجيل الدخول");
+      }
+
+      localStorage.setItem("token", result.token);
+      localStorage.setItem("user", JSON.stringify(result.user));
+      go("/");
+    } catch (error) {
+      setErr(error.message);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -68,6 +79,7 @@ export function Login() {
             className="inp"
             value={u}
             onChange={(e) => setU(e.target.value)}
+            disabled={busy}
           />
         </Field>
 
@@ -77,10 +89,13 @@ export function Login() {
             className="inp"
             value={p}
             onChange={(e) => setP(e.target.value)}
+            disabled={busy}
           />
         </Field>
 
-        <Btn className="w-full py-3">تسجيل الدخول</Btn>
+        <Btn className="w-full py-3" disabled={busy}>
+          {busy ? "جارٍ تسجيل الدخول..." : "تسجيل الدخول"}
+        </Btn>
       </form>
     </div>
   );

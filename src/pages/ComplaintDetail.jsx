@@ -1,53 +1,128 @@
 // src/pages/ComplaintDetail.jsx
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Badge, Btn, Card, Field, Table, Page } from "../components/ui";
-import { tempComplaints, setTempComplaints, tx, fmt } from "../data";
+import { Badge, Btn, Card, Field, Table, Page, Skel } from "../components/ui";
+import { api } from "../api";
 
 export function ComplaintDetail() {
   const { id } = useParams();
   const go = useNavigate();
 
-  const complaint =
-    tempComplaints.find((c) => String(c.id) === String(id)) ||
-    tempComplaints[0];
-
-  const isFinancial = complaint.cat === "مالية";
-  const isClosed = complaint.status === "مغلقة";
-
-  const [note, setNote] = useState(complaint.resolutionNote || "");
+  const [complaint, setComplaint] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [note, setNote] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
-  const handleDecision = (decisionType) => {
-    // في حال الرفض، كتابة الملاحظة إجبارية لتوضيح السبب للراكب
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      api.getComplaint(id),
+      new Promise((resolve) => setTimeout(resolve, 450)),
+    ])
+      .then(([body]) => {
+        if (!active) return;
+        const data = body?.data || body;
+        const normalized = {
+          id: data?.id ?? data?.complaint_id ?? id,
+          cat: data?.cat ?? data?.category ?? "عامة",
+          type: data?.type ?? data?.category ?? "شكوى",
+          date: data?.date ?? data?.created_at ?? data?.time ?? "—",
+          status: data?.status ?? data?.state ?? "قيد الانتظار",
+          description: data?.description ?? "",
+          from:
+            data?.from ??
+            data?.passenger_name ??
+            data?.user_name ??
+            data?.user ??
+            "راكب غير محدد",
+          line: data?.line ?? data?.line_name ?? "—",
+          bus: data?.bus ?? data?.bus_plate ?? "—",
+          driver: data?.driver ?? data?.driver_name ?? "—",
+          ref: data?.ref ?? data?.reference ?? data?.tx ?? "—",
+          decision: data?.decision ?? "",
+          resolutionNote: data?.resolutionNote ?? data?.note ?? "",
+          transactions: Array.isArray(data?.transactions)
+            ? data.transactions
+            : [],
+        };
+        setComplaint(normalized);
+        setNote(normalized.resolutionNote);
+      })
+      .catch(
+        (error) =>
+          active && setErrorMsg(error.message || "تعذر تحميل تفاصيل الشكوى"),
+      )
+      .finally(() => active && setLoading(false));
+    return () => {
+      active = false;
+    };
+  }, [id]);
+
+  const isFinancial = complaint?.cat === "مالية";
+  const isClosed = complaint?.status === "مغلقة";
+  const hasTx =
+    Boolean(
+      complaint?.ref &&
+      String(complaint.ref).trim() !== "" &&
+      complaint.ref !== "—",
+    ) ||
+    (Array.isArray(complaint?.transactions) &&
+      complaint.transactions.length > 0);
+
+  const handleDecision = async (decisionType) => {
     if (decisionType === "مرفوضة" && !note.trim()) {
       setErrorMsg("يرجى كتابة سبب الرفض في خانة الملاحظة للراكب قبل التأكيد.");
       return;
     }
 
+    const shouldRefund = isFinancial && decisionType === "مقبولة" && hasTx;
+
     const defaultNote =
       decisionType === "مقبولة"
-        ? isFinancial
+        ? shouldRefund
           ? "تم التحقق من المعاملة ورد المبلغ المخصوم إلى محفظتك."
-          : "تمت مراجعة الشكوى واتخاذ الإجراء اللازم مع السائق المعني."
+          : "تمت مراجعة الشكوى واتخاذ الإجراء اللازم."
         : note.trim();
 
     const finalNote = note.trim() || defaultNote;
 
-    const updated = tempComplaints.map((c) =>
-      String(c.id) === String(complaint.id)
-        ? {
-            ...c,
-            status: "مغلقة",
-            decision: decisionType,
-            resolutionNote: finalNote,
-          }
-        : c,
-    );
-
-    setTempComplaints(updated);
-    go("/complaints");
+    try {
+      setSaving(true);
+      setErrorMsg("");
+      await api.resolveComplaint(id, decisionType, finalNote, shouldRefund);
+      go("/complaints");
+    } catch (error) {
+      setErrorMsg(error.message || "تعذر إتمام قرار الشكوى");
+    } finally {
+      setSaving(false);
+    }
   };
+
+  if (loading) {
+    return (
+      <Page title="تفاصيل الشكوى" sub="جارٍ تحميل تفاصيل الشكوى...">
+        <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
+          <div className="space-y-4">
+            <Skel className="h-32" />
+            <Skel className="h-44" />
+            <Skel className="h-32" />
+          </div>
+          <Skel className="h-64" />
+        </div>
+      </Page>
+    );
+  }
+
+  if (!complaint) {
+    return (
+      <Page title="تفاصيل الشكوى">
+        <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm font-semibold text-red-700">
+          {errorMsg || "تعذر تحميل تفاصيل الشكوى"}
+        </div>
+      </Page>
+    );
+  }
 
   return (
     <Page
@@ -60,10 +135,17 @@ export function ComplaintDetail() {
           </Btn>
         ) : (
           <>
-            <Btn variant="lime" onClick={() => handleDecision("مقبولة")}>
-              {isFinancial ? "قبول وإرجاع المبلغ" : "قبول ومعالجة الشكوى"}
+            <Btn
+              variant="lime"
+              disabled={saving}
+              onClick={() => handleDecision("مقبولة")}
+            >
+              {isFinancial && hasTx
+                ? "قبول وإرجاع المبلغ"
+                : "قبول ومعالجة الشكوى"}
             </Btn>
             <Btn
+              disabled={saving}
               variant="ghost"
               className="text-slate-600 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800"
               onClick={() => handleDecision("مرفوضة")}
@@ -92,26 +174,32 @@ export function ComplaintDetail() {
 
       <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
         <div className="space-y-4">
-          {/* نص الشكوى الوارد من الراكب */}
           <Card title="نص الشكوى المرسلة">
             <p className="text-sm leading-relaxed text-slate-700">
               {complaint.description}
             </p>
           </Card>
 
-          {/* جدول المعاملات المالية يظهر فقط للشكاوى المالية */}
           {isFinancial && (
             <Card title="المعاملات المالية المرتبطة بالرحلة">
-              <Table
-                cols={["المعاملة", "الوقت", "الخط", "المبلغ"]}
-                rows={tx.slice(0, 2)}
-                render={(t) => [
-                  <span className="font-mono text-xs">{t.id}</span>,
-                  t.time,
-                  t.line,
-                  <b>{fmt(t.amount)} ل.س</b>,
-                ]}
-              />
+              {complaint.transactions.length ? (
+                <Table
+                  cols={["المعاملة", "الوقت", "الخط", "المبلغ"]}
+                  rows={complaint.transactions}
+                  render={(t) => [
+                    <span className="font-mono text-xs">
+                      {t.id ?? t.code ?? "—"}
+                    </span>,
+                    t.time ?? t.created_at ?? "—",
+                    t.line ?? t.line_name ?? "—",
+                    <b>{Number(t.amount ?? 0).toLocaleString("en-US")} ل.س</b>,
+                  ]}
+                />
+              ) : (
+                <p className="py-3 text-center text-xs text-slate-400">
+                  لا توجد معاملات مرتبطة بهذه الشكوى.
+                </p>
+              )}
             </Card>
           )}
 

@@ -1,7 +1,7 @@
 // src/components/ui.jsx
 import { NavLink, Outlet, useNavigate, useLocation } from "react-router-dom";
 import { useEffect, useState } from "react";
-import { tempComplaints } from "../data";
+import { api } from "../api";
 
 const cx = (...a) => a.filter(Boolean).join(" ");
 const tones = {
@@ -70,6 +70,7 @@ export const Chips = ({ items, value, onChange }) => (
   <div className="flex flex-wrap gap-2">
     {items.map((i) => (
       <button
+        type="button"
         key={i}
         onClick={() => onChange(i)}
         className={cx(
@@ -107,7 +108,7 @@ export const Table = ({ cols, rows, render }) => (
       <tbody>
         {rows.map((r, i) => (
           <tr
-            key={i}
+            key={r?.id ?? r?.bus_id ?? r?.complaint_id ?? i}
             className="border-b border-line last:border-0 hover:bg-slate-50"
           >
             {render(r).map((c, j) => (
@@ -141,6 +142,7 @@ export function Modal({ title, sub, onClose, children, footer }) {
         <div className="mb-1 flex items-start justify-between">
           <h2 className="text-lg font-extrabold">{title}</h2>
           <button
+            type="button"
             onClick={onClose}
             aria-label="إغلاق"
             className="text-slate-400 hover:text-navy"
@@ -171,23 +173,34 @@ export const Skel = ({ className }) => (
   <div className={cx("animate-pulse rounded-lg bg-slate-200/70", className)} />
 );
 
-const nav = [
-  ["/", "الرئيسية"],
-  ["/lines", "الخطوط والمحطات"],
-  ["/buses", "الحافلات"],
-  ["/drivers", "السائقون"],
-  ["/complaints", "الشكاوى", 3],
-  ["/reports", "التقارير المالية"],
-];
 export function Layout() {
   const go = useNavigate();
-  useLocation(); // يضمن تحديث العداد في القائمة الجانبية عند التنقل بين الصفحات
+  const location = useLocation();
   const [open, setOpen] = useState(false);
+  const [pendingComplaints, setPendingComplaints] = useState(0);
 
-  // حساب عدد الشكاوى قيد الانتظار بشكل حقيقي وديناميكي
-  const pendingComplaints = tempComplaints.filter(
-    (c) => c.status === "قيد الانتظار",
-  ).length;
+  useEffect(() => {
+    let active = true;
+    api
+      .getComplaints()
+      .then((body) => {
+        if (!active) return;
+        const complaints = Array.isArray(body)
+          ? body
+          : body?.results || body?.data || body?.complaints || [];
+        const pending = complaints.filter((complaint) => {
+          const status = String(
+            complaint.status ?? complaint.state ?? complaint.status_name ?? "",
+          ).toLowerCase();
+          return ["قيد الانتظار", "pending", "open", "new"].includes(status);
+        }).length;
+        setPendingComplaints(pending);
+      })
+      .catch(() => active && setPendingComplaints(0));
+    return () => {
+      active = false;
+    };
+  }, [location.pathname]);
 
   const nav = [
     ["/", "الرئيسية"],
@@ -244,7 +257,16 @@ export function Layout() {
           ))}
         </nav>
         <button
-          onClick={() => go("/login")}
+          type="button"
+          onClick={async () => {
+            try {
+              await api.logout();
+            } finally {
+              localStorage.removeItem("token");
+              localStorage.removeItem("user");
+              go("/login");
+            }
+          }}
           className="mt-auto rounded-lg bg-navy-800 p-3 text-start text-xs hover:bg-navy-700"
         >
           <div className="font-bold">مديرية النقل · حمص</div>
@@ -257,6 +279,7 @@ export function Layout() {
             مساري <span className="text-lime">MASARY</span>
           </b>
           <button
+            type="button"
             onClick={() => setOpen(true)}
             aria-label="القائمة"
             className="text-2xl leading-none"
