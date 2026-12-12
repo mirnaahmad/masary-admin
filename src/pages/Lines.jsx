@@ -1,8 +1,8 @@
 // src/pages/Lines.jsx
-import { useState, useMemo } from "react";
+import { useEffect, useState, useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Badge, Btn, Chips, Empty, Table, Page } from "../components/ui";
-import { tempLines, setTempLines } from "../data";
+import { Badge, Btn, Chips, Empty, Table, Page, Skel } from "../components/ui";
+import { api } from "../api";
 
 const Search = ({ v, set, ph }) => (
   <input
@@ -28,18 +28,37 @@ export function Lines() {
   const [q, setQ] = useState("");
   const [f, setF] = useState("الكل");
   const [confirmDelete, setConfirmDelete] = useState(null);
-  const [allLines, setAllLines] = useState(tempLines);
+  const [deleteError, setDeleteError] = useState("");
+  const [allLines, setAllLines] = useState([]);
+  const [loading, setLoading] = useState(true);
 
-  const executeDelete = () => {
+  useEffect(() => {
+    Promise.all([
+      api.getLines().then((data) => {
+        const normalized = (Array.isArray(data) ? data : []).map((line) => ({
+          ...line,
+          stops: line.stopsCount ?? line.stops ?? 0,
+          buses: line.busesCount ?? line.buses ?? 0,
+        }));
+        setAllLines(normalized);
+      }),
+      new Promise((resolve) => setTimeout(resolve, 450)),
+    ])
+      .catch(() => setAllLines([]))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const executeDelete = async () => {
     if (!confirmDelete) return;
-    const filtered = allLines.filter((l) => l.id !== confirmDelete.id);
-    const reindexed = filtered.map((l, index) => ({
-      ...l,
-      id: index + 1,
-    }));
-    setAllLines(reindexed);
-    setTempLines(reindexed);
-    setConfirmDelete(null);
+    setDeleteError("");
+    try {
+      await api.deleteLine(confirmDelete.id);
+      setAllLines((prev) => prev.filter((l) => l.id !== confirmDelete.id));
+      setConfirmDelete(null);
+    } catch (error) {
+      setConfirmDelete(null);
+      setDeleteError(error?.message || "تعذر حذف الخط. حاولي مرة أخرى.");
+    }
   };
 
   const rows = useMemo(
@@ -52,14 +71,25 @@ export function Lines() {
     [allLines, q, f],
   );
 
-  const isFiltering = q.trim() !== "" || f !== "الكل";
-
   return (
     <Page
       title="الخطوط والمحطات"
-      sub={`${allLines.length} خطوط`}
+      sub={loading ? "جارٍ تحميل الخطوط..." : `${allLines.length} خطوط`}
       actions={<Btn onClick={() => go("/lines/new")}>+ خط جديد</Btn>}
     >
+      {deleteError && (
+        <div className="mb-4 flex items-center justify-between rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm text-amber-900">
+          <span>{deleteError}</span>
+          <button
+            type="button"
+            onClick={() => setDeleteError("")}
+            className="text-xs font-bold text-amber-700 hover:underline"
+          >
+            إغلاق
+          </button>
+        </div>
+      )}
+
       {confirmDelete && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-navy/20 bg-navy px-4 py-3 text-white shadow-sm">
           <div className="flex items-center gap-2.5 text-sm">
@@ -91,12 +121,23 @@ export function Lines() {
         </div>
       )}
 
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <Search v={q} set={setQ} ph="ابحث باسم الخط..." />
-        <Chips items={["الكل", "منشور", "مسودة"]} value={f} onChange={setF} />
-      </div>
+      {!loading && allLines.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <Search v={q} set={setQ} ph="ابحث باسم الخط..." />
+          <Chips items={["الكل", "منشور", "مسودة"]} value={f} onChange={setF} />
+        </div>
+      )}
 
-      {rows.length > 0 ? (
+      {loading ? (
+        <div className="overflow-hidden rounded-xl border border-line bg-white">
+          <div className="h-11 border-b border-line bg-slate-50" />
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <div key={i} className="border-b border-line p-3 last:border-0">
+              <Skel className="h-6 w-full" />
+            </div>
+          ))}
+        </div>
+      ) : rows.length > 0 ? (
         <Table
           cols={["رقم", "الخط", "التعرفة", "المحطات", "الباصات", "الحالة", ""]}
           rows={rows}
@@ -104,7 +145,7 @@ export function Lines() {
             l.id,
             l.name,
             `${Number(l.fare || 1500).toLocaleString()} ل.س`,
-            Array.isArray(l.stopsList) ? l.stopsList.length : l.stops,
+            l.stops,
             l.buses,
             <Badge>{l.status}</Badge>,
             <div className="flex items-center justify-end gap-2">
@@ -113,7 +154,10 @@ export function Lines() {
               </Link2>
               <button
                 type="button"
-                onClick={() => setConfirmDelete(l)}
+                onClick={() => {
+                  setDeleteError("");
+                  setConfirmDelete(l);
+                }}
                 title="حذف الخط"
                 className="rounded-lg border border-line bg-white px-2.5 py-1 text-xs font-medium text-slate-500 transition hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800"
               >
@@ -124,10 +168,34 @@ export function Lines() {
         />
       ) : (
         <div className="rounded-xl border border-line bg-white">
-          {isFiltering ? (
+          {allLines.length === 0 ? (
             <Empty
-              title="ما لقينا خط بهالاسم"
-              text={`لا توجد خطوط مطابقة لـ "${q}" ضمن فلتر "${f}".`}
+              title={
+                f === "الكل"
+                  ? "ما في خطوط لسا"
+                  : `ما في خطوط ${f === "منشور" ? "منشورة" : "مسودة"} لسا`
+              }
+              text={
+                f === "الكل"
+                  ? "ابدأ بإضافة أول خط وحدد محطاته ومعلوماته."
+                  : `لا توجد حاليًا أي خطوط بحالة «${f}». يمكنك إضافة خط جديد أو تغيير حالة خط موجود.`
+              }
+              action={
+                <Btn onClick={() => go("/lines/new")}>+ إضافة خط جديد</Btn>
+              }
+            />
+          ) : rows.length === 0 ? (
+            <Empty
+              title={
+                q.trim()
+                  ? "ما لقينا خط بهذا الاسم"
+                  : `ما في خطوط ${f === "منشور" ? "منشورة" : "مسودة"}`
+              }
+              text={
+                q.trim()
+                  ? `لا توجد نتائج مطابقة للاسم «${q.trim()}»${f !== "الكل" ? ` ضمن فلتر «${f}»` : ""}.`
+                  : `لا توجد حاليًا خطوط بحالة «${f}». جرّب فلترًا آخر أو أضف خطًا جديدًا.`
+              }
               action={
                 <Btn
                   variant="ghost"
@@ -136,19 +204,11 @@ export function Lines() {
                     setF("الكل");
                   }}
                 >
-                  مسح البحث
+                  مسح الفلتر والبحث
                 </Btn>
               }
             />
-          ) : (
-            <Empty
-              title="ما في خطوط لسا"
-              text="ابدأ بإضافة أول خط: ارسم مساره على الخريطة وحدد محطاته بالترتيب."
-              action={
-                <Btn onClick={() => go("/lines/new")}>+ إضافة أول خط</Btn>
-              }
-            />
-          )}
+          ) : null}
         </div>
       )}
     </Page>

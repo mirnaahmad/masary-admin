@@ -1,14 +1,45 @@
 // src/pages/Drivers.jsx
-import { useState, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Btn, Chips, Empty, Table, Modal, Field, Page } from "../components/ui";
 import {
-  tempDrivers,
-  setTempDrivers,
-  tempLines,
-  tempBuses,
-  setTempBuses,
-} from "../data";
+  Btn,
+  Chips,
+  Empty,
+  Table,
+  Modal,
+  Field,
+  Page,
+  Skel,
+} from "../components/ui";
+import { api } from "../api";
+
+function normalizeDriver(driver) {
+  return {
+    id: driver.id ?? driver.driver_id,
+    name: driver.name ?? driver.full_name ?? driver.username ?? "—",
+    phone: driver.phone ?? driver.phone_number ?? "—",
+    user:
+      driver.user ??
+      driver.username ??
+      driver.user_name ??
+      driver.account?.username ??
+      "—",
+    line:
+      driver.line?.name ??
+      driver.line_name ??
+      (typeof driver.line === "string" ? driver.line : "—"),
+    bus: driver.bus?.plate
+      ? `باص ${driver.bus.id ?? ""} · ${driver.bus.plate}`
+      : (driver.bus_name ??
+        driver.bus_plate ??
+        (typeof driver.bus === "string" ? driver.bus : "—")),
+    status: ["أونلاين", "online", "active", "running"].includes(
+      String(driver.status ?? driver.state ?? "").toLowerCase(),
+    )
+      ? "أونلاين"
+      : "أوفلاين",
+  };
+}
 
 const Search = ({ v, set, ph }) => (
   <input
@@ -21,21 +52,20 @@ const Search = ({ v, set, ph }) => (
 );
 
 // نافذة نقل السائق من خط لخط أو حافلة لحافلة
-function TransferDriverModal({ driver, onClose, onSave }) {
-  const currentBusObj = tempBuses.find((b) => b.driver === driver.name);
+function TransferDriverModal({ driver, lines, buses, onClose, onSave }) {
+  const currentBusObj = buses.find((b) => b.driver === driver.name);
 
   const [selectedLine, setSelectedLine] = useState(driver.line || "—");
   const [selectedBusId, setSelectedBusId] = useState(
     currentBusObj ? String(currentBusObj.id) : "",
   );
 
-  // الحافلات المتاحة (إما حافلته الحالية، أو حافلة بدون سائق، أو تابعة لنفس الخط)
-  const busesOptions = tempBuses.filter(
+  const busesOptions = buses.filter(
     (b) =>
-      String(b.id) === String(selectedBusId) ||
-      selectedLine === "—" ||
-      b.line === selectedLine ||
-      b.line === "—",
+      (String(b.id) === String(selectedBusId) ||
+        b.driver === "—" ||
+        !b.driver) &&
+      (selectedLine === "—" || b.line === selectedLine || b.line === "—"),
   );
 
   const handleConfirm = () => {
@@ -69,7 +99,7 @@ function TransferDriverModal({ driver, onClose, onSave }) {
             }}
           >
             <option value="—">— بدون خط (فك الارتباط) —</option>
-            {tempLines.map((l) => (
+            {lines.map((l) => (
               <option key={l.id} value={l.name}>
                 {l.name}
               </option>
@@ -108,10 +138,58 @@ function TransferDriverModal({ driver, onClose, onSave }) {
 export function Drivers() {
   const [q, setQ] = useState("");
   const [f, setF] = useState("الكل");
-  const [list, setList] = useState(tempDrivers);
+  const [list, setList] = useState([]);
+  const [lines, setLines] = useState([]);
+  const [buses, setBuses] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState("");
   const [transferTarget, setTransferTarget] = useState(null);
   const [confirmDeactivate, setConfirmDeactivate] = useState(null);
   const [msg, setMsg] = useState("");
+
+  const reload = async () => {
+    const [driverBody, lineBody, busBody] = await Promise.all([
+      api.getDrivers(),
+      api.getLines(),
+      api.getBuses(),
+    ]);
+
+    const drivers = Array.isArray(driverBody)
+      ? driverBody
+      : driverBody?.results || driverBody?.data || driverBody?.drivers || [];
+    const lineList = Array.isArray(lineBody)
+      ? lineBody
+      : lineBody?.results || lineBody?.data || [];
+    const busList = Array.isArray(busBody)
+      ? busBody
+      : busBody?.results || busBody?.data || busBody?.buses || [];
+
+    setList(drivers.map(normalizeDriver));
+    setLines(lineList);
+    setBuses(
+      busList.map((bus) => ({
+        id: bus.id ?? bus.bus_id,
+        plate: bus.plate ?? bus.plate_number ?? "",
+        line: bus.line?.name ?? bus.line_name ?? bus.line ?? "—",
+        driver: bus.driver?.name ?? bus.driver_name ?? bus.driver ?? "—",
+        status: bus.status ?? "",
+      })),
+    );
+  };
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    Promise.all([reload(), new Promise((resolve) => setTimeout(resolve, 450))])
+      .catch(
+        (error) =>
+          active && setErrorMsg(error.message || "تعذر تحميل السائقين"),
+      )
+      .finally(() => active && setLoading(false));
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const rows = useMemo(
     () =>
@@ -125,66 +203,38 @@ export function Drivers() {
     [list, q, f],
   );
 
-  // محاكاة تبديل حالة مشاركة الموقع (GPS) بين أونلاين وأوفلاين للتجربة
-  const toggleLiveStatus = (driver) => {
-    const nextStatus = driver.status === "أونلاين" ? "أوفلاين" : "أونلاين";
-    const updated = list.map((d) =>
-      d.id === driver.id ? { ...d, status: nextStatus } : d,
-    );
-    setList(updated);
-    setTempDrivers(updated);
-  };
-
   // تنفيذ نقل السائق إلى خط / حافلة جديدة
-  const handleTransferSave = (driver, newLine, newBusId) => {
-    const targetBus = tempBuses.find((b) => String(b.id) === String(newBusId));
-    const newBusLabel = targetBus
-      ? `باص ${targetBus.id} · ${targetBus.plate}`
-      : "—";
-
-    // 1. تحديث قائمة السائقين
-    const updatedDrivers = list.map((d) =>
-      d.id === driver.id ? { ...d, line: newLine, bus: newBusLabel } : d,
-    );
-    setList(updatedDrivers);
-    setTempDrivers(updatedDrivers);
-
-    // 2. تحديث قائمة الحافلات (فك السائق عن حافلته القديمة وربطه بالجديدة)
-    const updatedBuses = tempBuses.map((b) => {
-      if (targetBus && b.id === targetBus.id) {
-        return {
-          ...b,
-          driver: driver.name,
-          line: newLine !== "—" ? newLine : b.line,
-        };
-      }
-      if (b.driver === driver.name) {
-        return { ...b, driver: "—" };
-      }
-      return b;
-    });
-    setTempBuses(updatedBuses);
-
-    setTransferTarget(null);
-    setMsg(`تم نقل السائق «${driver.name}» وتحديث بيانات الحافلة والخط بنجاح.`);
+  const handleTransferSave = async (driver, newLine, newBusId) => {
+    const targetBus = buses.find((b) => String(b.id) === String(newBusId));
+    const lineRecord = lines.find((line) => line.name === newLine);
+    try {
+      setErrorMsg("");
+      await api.transferDriver(driver.id, {
+        line_id: lineRecord?.id ?? null,
+        bus_id: targetBus?.id ?? null,
+      });
+      await reload();
+      setTransferTarget(null);
+      setMsg(
+        `تم نقل السائق «${driver.name}» وتحديث بيانات الحافلة والخط بنجاح.`,
+      );
+    } catch (error) {
+      setErrorMsg(error.message || "تعذر نقل السائق");
+    }
   };
 
   // إيقاف حساب السائق
-  const executeDeactivate = () => {
+  const executeDeactivate = async () => {
     if (!confirmDeactivate) return;
-    const filtered = list.filter((d) => d.id !== confirmDeactivate.id);
-    const reindexed = filtered.map((d, idx) => ({
-      ...d,
-      id: idx + 1,
-    }));
-    setList(reindexed);
-    setTempDrivers(reindexed);
-
-    const updatedBuses = tempBuses.map((b) =>
-      b.driver === confirmDeactivate.name ? { ...b, driver: "—" } : b,
-    );
-    setTempBuses(updatedBuses);
-    setConfirmDeactivate(null);
+    try {
+      setErrorMsg("");
+      await api.deleteDriver(confirmDeactivate.id);
+      await reload();
+      setConfirmDeactivate(null);
+      setMsg(`تم إيقاف حساب السائق «${confirmDeactivate.name}» بنجاح.`);
+    } catch (error) {
+      setErrorMsg(error.message || "تعذر إيقاف حساب السائق");
+    }
   };
 
   const isFiltering = q.trim() !== "" || f !== "الكل";
@@ -192,15 +242,24 @@ export function Drivers() {
   return (
     <Page
       title="السائقون"
-      sub={`${list.length} سائق · ${
-        list.filter((d) => d.status === "أونلاين").length
-      } يشارك موقعه الآن`}
+      sub={
+        loading
+          ? "جارٍ تحميل السائقين..."
+          : `${list.length} سائق · ${
+              list.filter((d) => d.status === "أونلاين").length
+            } يشارك موقعه الآن`
+      }
       actions={
         <Link to="/drivers/new">
           <Btn>+ إضافة سائق</Btn>
         </Link>
       }
     >
+      {errorMsg && (
+        <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">
+          {errorMsg}
+        </div>
+      )}
       {msg && (
         <div
           role="status"
@@ -249,16 +308,29 @@ export function Drivers() {
         </div>
       )}
 
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <Search v={q} set={setQ} ph="ابحث باسم السائق أو الهاتف أو الخط..." />
-        <Chips
-          items={["الكل", "أونلاين", "أوفلاين"]}
-          value={f}
-          onChange={setF}
-        />
-      </div>
+      {!loading && list.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <Search v={q} set={setQ} ph="ابحث باسم السائق أو الهاتف أو الخط..." />
+          <Chips
+            items={["الكل", "أونلاين", "أوفلاين"]}
+            value={f}
+            onChange={setF}
+          />
+        </div>
+      )}
 
-      {rows.length > 0 ? (
+      {loading ? (
+        <div className="overflow-hidden rounded-xl border border-line bg-white">
+          <div className="flex h-11 items-center border-b border-line bg-slate-50 px-4 text-sm font-semibold text-slate-500">
+            جاري تحميل السائقين...
+          </div>
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <div key={i} className="border-b border-line p-3 last:border-0">
+              <Skel className="h-6 w-full" />
+            </div>
+          ))}
+        </div>
+      ) : rows.length > 0 ? (
         <Table
           cols={[
             "#",
@@ -278,11 +350,8 @@ export function Drivers() {
             <span className="font-mono text-xs text-slate-600">{d.user}</span>,
             d.line,
             d.bus,
-            <button
-              type="button"
-              onClick={() => toggleLiveStatus(d)}
-              title="انقر لمحاكاة فتح/إغلاق موقع السائق للركاب"
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-bold transition ${
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-bold ${
                 d.status === "أونلاين"
                   ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
                   : "bg-slate-100 text-slate-500 ring-1 ring-slate-200"
@@ -296,7 +365,7 @@ export function Drivers() {
                 }`}
               />
               {d.status}
-            </button>,
+            </span>,
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
@@ -350,6 +419,8 @@ export function Drivers() {
       {transferTarget && (
         <TransferDriverModal
           driver={transferTarget}
+          lines={lines}
+          buses={buses}
           onClose={() => setTransferTarget(null)}
           onSave={handleTransferSave}
         />

@@ -1,14 +1,8 @@
 // src/pages/DriverNew.jsx
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Btn, Card, Field, Page } from "../components/ui";
-import {
-  tempDrivers,
-  setTempDrivers,
-  tempLines,
-  tempBuses,
-  setTempBuses,
-} from "../data";
+import { api } from "../api";
 
 export function DriverNew() {
   const go = useNavigate();
@@ -25,10 +19,46 @@ export function DriverNew() {
   const [errors, setErrors] = useState({});
   const [credentials, setCredentials] = useState(null);
   const [copied, setCopied] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [lines, setLines] = useState([]);
+  const [buses, setBuses] = useState([]);
+  const [existingDrivers, setExistingDrivers] = useState([]);
 
-  const availableBuses = tempBuses.filter(
-    (b) => form.line === "—" || b.line === form.line || b.line === "—",
-  );
+  useEffect(() => {
+    Promise.all([api.getLines(), api.getBuses(), api.getDrivers()])
+      .then(([lineBody, busBody, driverBody]) => {
+        setLines(
+          Array.isArray(lineBody)
+            ? lineBody
+            : lineBody?.results || lineBody?.data || [],
+        );
+        setBuses(
+          Array.isArray(busBody)
+            ? busBody
+            : busBody?.results || busBody?.data || busBody?.buses || [],
+        );
+        setExistingDrivers(
+          Array.isArray(driverBody)
+            ? driverBody
+            : driverBody?.results ||
+                driverBody?.data ||
+                driverBody?.drivers ||
+                [],
+        );
+      })
+      .catch((error) =>
+        setSaveError(error.message || "تعذر تحميل بيانات الربط"),
+      );
+  }, []);
+
+  const availableBuses = buses.filter((b) => {
+    const busLine = b.line?.name ?? b.line_name ?? b.line;
+    const busDriver = b.driver?.name ?? b.driver_name ?? b.driver;
+    const lineMatches =
+      form.line === "—" || busLine === form.line || busLine === "—";
+    return lineMatches && (!busDriver || busDriver === "—");
+  });
 
   const handleChange = (key) => (e) => {
     const val = e.target.value;
@@ -55,7 +85,11 @@ export function DriverNew() {
       newErrors.phone =
         "يرجى إدخال رقم موبايل سوري صحيح يبدأ بـ 09 (10 أرقام).";
     } else if (
-      tempDrivers.some((d) => d.phone.replace(/\s+/g, "") === cleanPhone)
+      existingDrivers.some(
+        (d) =>
+          String(d.phone ?? d.phone_number ?? "").replace(/\s+/g, "") ===
+          cleanPhone,
+      )
     ) {
       newErrors.phone = "رقم الهاتف مسجل مسبقاً لسائق آخر.";
     }
@@ -78,54 +112,55 @@ export function DriverNew() {
     return Object.keys(newErrors).length === 0;
   };
 
-  const handleSaveAndGenerate = () => {
+  const handleSaveAndGenerate = async () => {
     if (!validate()) return;
 
-    const selectedBus = tempBuses.find(
-      (b) => String(b.id) === String(form.busId),
+    setSaving(true);
+    setSaveError("");
+
+    const selectedBus = buses.find(
+      (b) => String(b.id ?? b.bus_id) === String(form.busId),
     );
-    const nextId = tempDrivers.length + 1;
 
-    const randomCode = Math.floor(100 + Math.random() * 900);
-    const username = `driver.${nextId}.${randomCode}`;
-    const tempPassword = `Ms-${Math.random()
-      .toString(36)
-      .slice(2, 7)
-      .toUpperCase()}`;
-
-    const newDriver = {
-      id: nextId,
+    const payload = {
       name: form.name.trim(),
       phone: form.phone.trim(),
       licenseNumber: form.licenseNumber.trim(),
       licenseExpiry: form.licenseExpiry,
-      user: username,
-      line: form.line,
-      bus: selectedBus ? `باص ${selectedBus.id} · ${selectedBus.plate}` : "—",
-      // الحالة الافتراضية أوفلاين حتى يفتح السائق تطبيقه ويشارك موقعه للركاب
-      status: "أوفلاين",
+      busId: selectedBus?.id ?? selectedBus?.bus_id ?? null,
+      line: form.line === "—" ? null : form.line,
     };
 
-    const updatedDrivers = [...tempDrivers, newDriver].map((d, idx) => ({
-      ...d,
-      id: idx + 1,
-    }));
-    setTempDrivers(updatedDrivers);
+    try {
+      const result = await api.createDriver(payload);
+      const created =
+        result?.driver || result?.data?.driver || result?.data || result || {};
+      const username =
+        created.user ??
+        created.username ??
+        created.user_name ??
+        result?.username ??
+        "";
+      const password =
+        created.temp_password ??
+        created.password ??
+        created.tempPassword ??
+        result?.temp_password ??
+        "";
 
-    if (selectedBus) {
-      const updatedBuses = tempBuses.map((b) =>
-        b.id === selectedBus.id
-          ? {
-              ...b,
-              driver: newDriver.name,
-              line: form.line !== "—" ? form.line : b.line,
-            }
-          : b,
-      );
-      setTempBuses(updatedBuses);
+      if (!username || !password) {
+        setSaveError(
+          "تم إنشاء السائق ولكن لم ترد بيانات الدخول من الخادم بشكل كامل.",
+        );
+        return;
+      }
+
+      setCredentials({ username, password });
+    } catch (error) {
+      setSaveError(error.message || "تعذر إضافة السائق");
+    } finally {
+      setSaving(false);
     }
-
-    setCredentials({ username, password: tempPassword });
   };
 
   const handleCopy = () => {
@@ -150,11 +185,18 @@ export function DriverNew() {
             <Btn variant="ghost" onClick={() => go("/drivers")}>
               إلغاء
             </Btn>
-            <Btn onClick={handleSaveAndGenerate}>حفظ وتوليد الحساب</Btn>
+            <Btn onClick={handleSaveAndGenerate} disabled={saving}>
+              {saving ? "جارٍ الحفظ..." : "حفظ وتوليد الحساب"}
+            </Btn>
           </>
         )
       }
     >
+      {saveError && (
+        <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">
+          {saveError}
+        </div>
+      )}
       <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
         <div className="space-y-4">
           <Card title="البيانات الشخصية والرخصة">
@@ -211,7 +253,7 @@ export function DriverNew() {
                   disabled={Boolean(credentials)}
                 >
                   <option value="—">— بدون خط حالياً —</option>
-                  {tempLines.map((l) => (
+                  {lines.map((l) => (
                     <option key={l.id} value={l.name}>
                       {l.name}
                     </option>

@@ -1,7 +1,7 @@
 // src/pages/Reports.jsx
-import { useState, useMemo } from "react";
-import { Badge, Btn, Card, Chips, Table, Page } from "../components/ui";
-import { tx as defaultTx, byLine, fmt, tempLines } from "../data";
+import { useEffect, useMemo, useState } from "react";
+import { Badge, Btn, Card, Chips, Table, Page, Skel } from "../components/ui";
+import { api } from "../api";
 
 const Search = ({ v, set, ph }) => (
   <input
@@ -23,39 +23,103 @@ export function Reports() {
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
 
-  const [list] = useState(defaultTx);
+  const [list, setList] = useState([]);
+  const [lines, setLines] = useState([]);
+  const [summary, setSummary] = useState(null);
+  const [revenueByLine, setRevenueByLine] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState("");
+  const [exporting, setExporting] = useState(false);
 
-  // فلترة المعاملات بالبحث، الخط، الحالة، والفترة المخصصة
-  const filteredTx = useMemo(
-    () =>
-      list.filter((t) => {
-        const matchesSearch = (t.id + t.who + t.line + (t.bus || ""))
-          .toLowerCase()
-          .includes(searchQuery.trim().toLowerCase());
-        const matchesLine =
-          lineFilter === "الكل" || t.line.includes(lineFilter);
-        const matchesStatus =
-          statusFilter === "الكل" || t.status === statusFilter;
+  const periodCode =
+    period === "يومي"
+      ? "daily"
+      : period === "أسبوعي"
+        ? "weekly"
+        : period === "مخصص"
+          ? "custom"
+          : "monthly";
 
-        // فلترة مخصصة حسب التاريخ إذا تم اختيارها
-        let matchesDate = true;
-        if (period === "مخصص" && startDate && endDate && t.rawDate) {
-          matchesDate = t.rawDate >= startDate && t.rawDate <= endDate;
-        }
+  const invalidDateRange =
+    periodCode === "custom" &&
+    Boolean(startDate && endDate && startDate > endDate);
 
-        return matchesSearch && matchesLine && matchesStatus && matchesDate;
+  // جلب البيانات من الـ API عند تحميل الصفحة أو تغيير الفلاتر
+  useEffect(() => {
+    let active = true;
+    if (periodCode === "custom" && (!startDate || !endDate)) {
+      setLoading(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    if (invalidDateRange) {
+      setLoading(false);
+      setErrorMsg(
+        "تاريخ البداية يجب أن يكون أقدم من أو مساوياً لتاريخ النهاية.",
+      );
+      return () => {
+        active = false;
+      };
+    }
+
+    setLoading(true);
+    setErrorMsg("");
+
+    Promise.all([
+      api.getLines(),
+      api.getReportsSummary(periodCode, startDate, endDate),
+      api.getRevenueByLine(periodCode, startDate, endDate),
+      api.getReportTransactions({
+        period: periodCode,
+        startDate,
+        endDate,
+        search: searchQuery,
+        lineId: lineFilter === "الكل" ? null : lineFilter,
+        status: statusFilter === "الكل" ? null : statusFilter,
       }),
-    [list, searchQuery, lineFilter, statusFilter, period, startDate, endDate],
-  );
+      new Promise((resolve) => setTimeout(resolve, 450)),
+    ])
+      .then(([lineBody, summaryBody, revenueBody, transactionBody]) => {
+        if (!active) return;
+        const lineList = Array.isArray(lineBody)
+          ? lineBody
+          : lineBody?.results || lineBody?.data || [];
+        setLines(lineList);
+        setSummary(summaryBody?.data || summaryBody || null);
+        setRevenueByLine(Array.isArray(revenueBody) ? revenueBody : []);
+        setList(Array.isArray(transactionBody) ? transactionBody : []);
+      })
+      .catch((error) => {
+        if (active) setErrorMsg(error.message || "تعذر تحميل التقارير المالية");
+      })
+      .finally(() => active && setLoading(false));
+
+    return () => {
+      active = false;
+    };
+  }, [
+    periodCode,
+    startDate,
+    endDate,
+    invalidDateRange,
+    searchQuery,
+    lineFilter,
+    statusFilter,
+  ]);
+
+  const filteredTx = useMemo(() => list, [list]);
+
+  const fmt = (value) => Number(value || 0).toLocaleString("en-US");
 
   const cards = [
-    ["صافي الإيرادات", "184,212,500", true],
-    ["العمولات", "37,500"],
-    ["الرحلات", "73,700"],
-    ["إجمالي الإيرادات", "184,250,000"],
+    ["صافي الإيرادات", fmt(summary?.net_revenue), "ل.س", true],
+    ["العمولات", fmt(summary?.commissions), "ل.س", false],
+    ["الرحلات", fmt(summary?.trips_count), "رحلة", false],
+    ["إجمالي الإيرادات", fmt(summary?.total), "ل.س", false],
   ];
 
-  // دالة لتحديد لون شارة الحالة لكل معاملة
   const getStatusTone = (status) => {
     switch (status) {
       case "ناجحة":
@@ -71,10 +135,30 @@ export function Reports() {
     }
   };
 
+  const handleExport = async () => {
+    if (invalidDateRange) {
+      setErrorMsg("يرجى تصحيح فترة التاريخ قبل تصدير التقرير.");
+      return;
+    }
+    try {
+      setExporting(true);
+      setErrorMsg("");
+      await api.exportReports(periodCode, startDate, endDate);
+    } catch (error) {
+      setErrorMsg(error.message || "تعذر تصدير التقرير");
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <Page
       title="التقارير المالية والأرباح"
-      sub="تشرين الثاني 2026 · تحليل حركة الإيرادات والمعاملات"
+      sub={
+        loading
+          ? "جارٍ تحميل التقارير المالية..."
+          : "تحليل حركة الإيرادات والمعاملات"
+      }
       actions={
         <>
           <Chips
@@ -82,11 +166,18 @@ export function Reports() {
             value={period}
             onChange={setPeriod}
           />
-          <Btn variant="ghost">تصدير Excel</Btn>
+          <Btn variant="ghost" disabled={exporting} onClick={handleExport}>
+            {exporting ? "جارٍ التصدير..." : "تصدير Excel"}
+          </Btn>
         </>
       }
     >
-      {/* إذا اختارت المديرة "مخصص"، تظهر خانات تحديد التواريخ */}
+      {errorMsg && (
+        <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">
+          {errorMsg}
+        </div>
+      )}
+
       {period === "مخصص" && (
         <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-navy/20 bg-navy/5 p-4">
           <span className="text-xs font-bold text-navy">
@@ -125,9 +216,8 @@ export function Reports() {
         </div>
       )}
 
-      {/* بطاقات الإحصائيات العليا */}
       <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
-        {cards.map(([l, v, d]) => (
+        {cards.map(([l, v, unit, d]) => (
           <div
             key={l}
             className={`rounded-xl border p-5 ${
@@ -140,13 +230,12 @@ export function Reports() {
               {l}
             </div>
             <div className="mt-1 text-2xl font-extrabold">{v}</div>
-            <small className="text-slate-400">ل.س</small>
+            <small className="text-slate-400">{unit}</small>
           </div>
         ))}
       </div>
 
       <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
-        {/* قسم سجل المعاملات مع فلاتر البحث والحالة */}
         <Card
           title="سجل المعاملات المالية"
           action={
@@ -162,8 +251,8 @@ export function Reports() {
                 onChange={(e) => setLineFilter(e.target.value)}
               >
                 <option value="الكل">— كل الخطوط —</option>
-                {tempLines.map((l) => (
-                  <option key={l.id} value={l.name}>
+                {lines.map((l) => (
+                  <option key={l.id} value={l.id}>
                     {l.name}
                   </option>
                 ))}
@@ -182,37 +271,44 @@ export function Reports() {
             </div>
           }
         >
-          <Table
-            cols={["المعاملة", "الراكب", "الخط", "المبلغ", "الوقت", "الحالة"]}
-            rows={filteredTx}
-            render={(t) => [
-              <span className="font-mono text-xs font-bold text-navy">
-                {t.id}
-              </span>,
-              <b>{t.who}</b>,
-              t.line,
-              <span className="font-bold text-navy">{fmt(t.amount)} ل.س</span>,
-              t.time,
-              <Badge tone={getStatusTone(t.status || "ناجحة")}>
-                {t.status || "ناجحة"}
-              </Badge>,
-            ]}
-          />
+          {loading ? (
+            <div className="py-4 text-center">
+              <Skel className="mx-auto h-4 w-1/2 rounded-full" />
+            </div>
+          ) : (
+            <Table
+              cols={["المعاملة", "الراكب", "الخط", "المبلغ", "الوقت", "الحالة"]}
+              rows={filteredTx}
+              render={(t) => [
+                <span className="font-mono text-xs font-bold text-navy">
+                  {t.id}
+                </span>,
+                <b>{t.who}</b>,
+                t.line,
+                <span className="font-bold text-navy">
+                  {fmt(t.amount)} ل.س
+                </span>,
+                t.time,
+                <Badge tone={getStatusTone(t.status || "ناجحة")}>
+                  {t.status || "ناجحة"}
+                </Badge>,
+              ]}
+            />
+          )}
         </Card>
 
-        {/* توزيع الإيرادات حسب الخطوط */}
         <Card title="توزيع الإيرادات حسب الخطوط">
           <ul className="space-y-4">
-            {byLine.map(([n, w]) => (
-              <li key={n}>
+            {revenueByLine.map((item) => (
+              <li key={item.line_id ?? item.line}>
                 <div className="mb-1 flex justify-between text-xs">
-                  <span className="font-semibold">{n}</span>
-                  <span className="text-slate-400">{w}%</span>
+                  <span className="font-semibold">{item.line}</span>
+                  <span className="text-slate-400">{item.percent ?? 0}%</span>
                 </div>
                 <div className="h-2 rounded-full bg-slate-100">
                   <div
                     className="h-2 rounded-full bg-navy"
-                    style={{ width: `${w}%` }}
+                    style={{ width: `${item.percent ?? 0}%` }}
                   />
                 </div>
               </li>
