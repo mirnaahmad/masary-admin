@@ -1,6 +1,15 @@
 // src/pages/Reports.jsx
 import { useEffect, useMemo, useState } from "react";
-import { Badge, Btn, Card, Chips, Table, Page, Skel } from "../components/ui";
+import {
+  Badge,
+  Btn,
+  Card,
+  Chips,
+  Empty,
+  Table,
+  Page,
+  Skel,
+} from "../components/ui";
 import { api } from "../api";
 
 const Search = ({ v, set, ph }) => (
@@ -15,6 +24,7 @@ const Search = ({ v, set, ph }) => (
 
 export function Reports() {
   const [period, setPeriod] = useState("شهري");
+  const [searchInput, setSearchInput] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [lineFilter, setLineFilter] = useState("الكل");
   const [statusFilter, setStatusFilter] = useState("الكل");
@@ -30,6 +40,11 @@ export function Reports() {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
   const [exporting, setExporting] = useState(false);
+
+  useEffect(() => {
+    const t = setTimeout(() => setSearchQuery(searchInput), 400);
+    return () => clearTimeout(t);
+  }, [searchInput]);
 
   const periodCode =
     period === "يومي"
@@ -48,6 +63,9 @@ export function Reports() {
   useEffect(() => {
     let active = true;
     if (periodCode === "custom" && (!startDate || !endDate)) {
+      setList([]);
+      setSummary(null);
+      setRevenueByLine([]);
       setLoading(false);
       return () => {
         active = false;
@@ -241,8 +259,8 @@ export function Reports() {
           action={
             <div className="flex flex-wrap items-center gap-2">
               <Search
-                v={searchQuery}
-                set={setSearchQuery}
+                v={searchInput}
+                set={setSearchInput}
                 ph="ابحث برقم المعاملة أو الراكب..."
               />
               <select
@@ -275,6 +293,11 @@ export function Reports() {
             <div className="py-4 text-center">
               <Skel className="mx-auto h-4 w-1/2 rounded-full" />
             </div>
+          ) : filteredTx.length === 0 ? (
+            <Empty
+              title="لا توجد معاملات"
+              text="لا توجد معاملات مالية مطابقة للفلاتر أو الفترة المحددة."
+            />
           ) : (
             <Table
               cols={["المعاملة", "الراكب", "الخط", "المبلغ", "الوقت", "الحالة"]}

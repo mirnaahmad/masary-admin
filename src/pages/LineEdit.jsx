@@ -5,7 +5,10 @@ import { Btn, Card, Field, Page, Skel } from "../components/ui";
 import { MapView } from "../components/MapView";
 import { api } from "../api";
 
-const isNum = (v) => Number.isFinite(Number(v));
+const isNum = (v) =>
+  v !== null && v !== "" && v !== undefined && Number.isFinite(Number(v));
+const coordsKey = (list = []) =>
+  JSON.stringify(list.map((s) => [s.lat, s.lng]));
 
 export function LineEdit() {
   const { id } = useParams();
@@ -27,6 +30,7 @@ export function LineEdit() {
   const [st, setSt] = useState([]);
   const [addingStop, setAddingStop] = useState(false);
   const [newStopName, setNewStopName] = useState("");
+  const [newStopPos, setNewStopPos] = useState(null);
   const [showDeleteBanner, setShowDeleteBanner] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [liveBuses, setLiveBuses] = useState([]);
@@ -108,9 +112,15 @@ export function LineEdit() {
       setErrorMsg("هذه المحطة مضافة مسبقاً في هذا الخط!");
       return;
     }
+    if (!newStopPos) {
+      setErrorMsg("انقري على الخريطة لتحديد موقع المحطة.");
+      return;
+    }
     setErrorMsg("");
-    setSt((prev) => [...prev, { name: trimmed, lat: null, lng: null }]);
+    const [lat, lng] = newStopPos;
+    setSt((prev) => [...prev, { name: trimmed, lat, lng }]);
     setNewStopName("");
+    setNewStopPos(null);
     setAddingStop(false);
   };
 
@@ -129,33 +139,38 @@ export function LineEdit() {
       setErrorMsg("يرجى إدخال اسم الخط أولاً قبل الحفظ.");
       return;
     }
-    if (!fare || Number(fare) <= 0) {
+    if (!Number.isInteger(Number(fare)) || Number(fare) <= 0) {
       setErrorMsg("يرجى إدخال سعر تعرفة صحيح.");
       return;
     }
 
     setErrorMsg("");
+    const bad = st.findIndex((s) => !isNum(s.lat) || !isNum(s.lng));
+    if (bad !== -1) {
+      setErrorMsg(
+        `المحطة «${st[bad].name}» ليس لها إحداثيات، احذفيها وأضيفيها من الخريطة.`,
+      );
+      return;
+    }
+    if (targetStatus === "منشور" && st.length < 2) {
+      setErrorMsg("لنشر الخط أضيفي محطتين على الأقل.");
+      return;
+    }
     const stops = st.map((stop, index) => ({
       name: stop.name,
-      lat: isNum(stop.lat) ? Number(stop.lat) : 34.718 + index * 0.003,
-      lng: isNum(stop.lng) ? Number(stop.lng) : 36.7 + index * 0.004,
+      lat: Number(stop.lat),
+      lng: Number(stop.lng),
       order: index + 1,
     }));
 
-    const hasNewStop = st.some((stop) => !isNum(stop.lat) || !isNum(stop.lng));
-    const existingPath =
-      Array.isArray(lineData?.path) && lineData.path.length > 0
-        ? lineData.path
-        : null;
+    const stopsChanged = coordsKey(st) !== coordsKey(lineData.stopsList);
+    const keepPath = !stopsChanged && lineData.path?.length > 0;
 
     const payload = {
       name: name.trim(),
       fare: Number(fare),
       status: targetStatus,
-      path:
-        !isNew && !hasNewStop && existingPath
-          ? existingPath
-          : stops.map((stop) => [stop.lat, stop.lng]),
+      path: keepPath ? lineData.path : stops.map((s) => [s.lat, s.lng]),
       stops,
     };
 
@@ -169,20 +184,11 @@ export function LineEdit() {
   };
 
   const mapRoute = useMemo(() => {
-    if (Array.isArray(lineData?.path) && lineData.path.length > 0) {
-      return lineData.path;
-    }
-    const fromStops = st
-      .filter((stop) => isNum(stop?.lat) && isNum(stop?.lng))
+    const unchanged = coordsKey(st) === coordsKey(lineData.stopsList);
+    if (unchanged && lineData.path?.length > 0) return lineData.path;
+    return st
+      .filter((stop) => isNum(stop.lat) && isNum(stop.lng))
       .map((stop) => [Number(stop.lat), Number(stop.lng)]);
-    if (fromStops.length > 0) return fromStops;
-
-    if (Array.isArray(lineData?.stops)) {
-      return lineData.stops
-        .filter((stop) => isNum(stop?.lat) && isNum(stop?.lng))
-        .map((stop) => [Number(stop.lat), Number(stop.lng)]);
-    }
-    return [];
   }, [lineData, st]);
 
   if (loading) {
@@ -287,7 +293,24 @@ export function LineEdit() {
 
       <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
         <Card title="مسار الخط">
-          <MapView className="h-96" route={mapRoute} buses={liveBuses} />
+          <MapView
+            className="h-96"
+            route={mapRoute}
+            buses={
+              newStopPos
+                ? [
+                    ...liveBuses,
+                    {
+                      id: "new",
+                      pos: newStopPos,
+                      on: true,
+                      plate: "محطة جديدة",
+                    },
+                  ]
+                : liveBuses
+            }
+            onMapClick={addingStop ? setNewStopPos : undefined}
+          />
         </Card>
 
         <div className="space-y-4">
@@ -372,6 +395,11 @@ export function LineEdit() {
                   onKeyDown={(e) => e.key === "Enter" && handleAddStop()}
                   autoFocus
                 />
+                <p className="text-xs text-slate-500">
+                  {newStopPos
+                    ? "✓ تم تحديد الموقع"
+                    : "انقري على الخريطة لتحديد موقع المحطة"}
+                </p>
                 <div className="flex gap-2">
                   <Btn
                     variant="lime"
@@ -386,6 +414,7 @@ export function LineEdit() {
                     onClick={() => {
                       setAddingStop(false);
                       setNewStopName("");
+                      setNewStopPos(null);
                     }}
                   >
                     إلغاء

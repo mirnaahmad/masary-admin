@@ -25,20 +25,17 @@ function ReassignModal({ bus, spareBuses, availableDrivers, onClose, onDone }) {
       if (selectedAlternativeDriverId) {
         await api.transferDriver(selectedAlternativeDriverId, {
           bus_id: selected.id,
-          line_id: bus.lineId ?? null,
         });
       }
 
       onDone({
         ok: true,
         message: `تمت إعادة تعيين باص ${bus.id} إلى الحافلة البديلة #${selected.id}`,
-        resolvedBusId: bus.id,
       });
     } catch (error) {
       onDone({
         ok: false,
         message: error.message || "تعذرت إعادة تعيين الحافلة",
-        resolvedBusId: null,
       });
     } finally {
       setBusy(false);
@@ -145,7 +142,7 @@ function ReassignModal({ bus, spareBuses, availableDrivers, onClose, onDone }) {
 
 export function Dashboard() {
   const go = useNavigate();
-  const { data, loading, error } = useLoad(api.dashboard);
+  const { data, loading, error, reload } = useLoad(api.dashboard);
   const [open, setOpen] = useState(false),
     [pick, setPick] = useState(0),
     [msg, setMsg] = useState(""),
@@ -156,7 +153,6 @@ export function Dashboard() {
 
   const [alerts, setAlerts] = useState({
     lineCongestion: true,
-    busBroken: true,
     complaint: true,
   });
 
@@ -166,7 +162,7 @@ export function Dashboard() {
   const lineCongestion =
     alerts.lineCongestion &&
     (dashboardAlerts.lineCongestion || dashboardAlerts.congestionLine);
-  const brokenBus = alerts.busBroken && dashboardAlerts.brokenBus;
+  const brokenBus = dashboardAlerts.brokenBus;
   const complaint = alerts.complaint && dashboardAlerts.complaint;
 
   const congestionName =
@@ -213,6 +209,7 @@ export function Dashboard() {
         typeof dashboardAlerts.congestionLine === "object"
           ? dashboardAlerts.congestionLine?.id
           : null;
+      if (!congestionId) throw new Error("لم يُحدد الخط");
       const selectedBus = spareBuses[pick];
       if (!selectedBus) throw new Error("لا توجد حافلة احتياطية متاحة للإرسال");
       if (availableDrivers.length && !selectedDriverId) {
@@ -222,6 +219,7 @@ export function Dashboard() {
       setOpen(false);
       setMsg("تم إرسال الباص الإضافي إلى الخط المتعطل بالازدحام");
       setAlerts((prev) => ({ ...prev, lineCongestion: false }));
+      await reload();
     } catch (err) {
       setErrorMsg(err?.message || "تعذر إرسال الباص الإضافي");
     } finally {
@@ -452,32 +450,14 @@ export function Dashboard() {
           spareBuses={spareBuses}
           availableDrivers={availableDrivers}
           onClose={() => setRe(false)}
-          onDone={(result) => {
+          onDone={async (result) => {
             setRe(false);
             if (!result?.ok) {
               setErrorMsg(result?.message || "تعذرت إعادة تعيين الحافلة");
               return;
             }
             setMsg(result.message);
-            if (result.resolvedBusId) {
-              try {
-                const key = "dashboardDismissedBrokenBusIds";
-                const saved = JSON.parse(localStorage.getItem(key) || "[]");
-                const next = [
-                  ...new Set([
-                    ...saved.map(String),
-                    String(result.resolvedBusId),
-                  ]),
-                ];
-                localStorage.setItem(key, JSON.stringify(next));
-              } catch {
-                localStorage.setItem(
-                  "dashboardDismissedBrokenBusIds",
-                  JSON.stringify([String(result.resolvedBusId)]),
-                );
-              }
-              setAlerts((prev) => ({ ...prev, busBroken: false }));
-            }
+            await reload();
           }}
         />
       )}

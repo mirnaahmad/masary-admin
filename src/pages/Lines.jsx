@@ -28,11 +28,13 @@ export function Lines() {
   const [q, setQ] = useState("");
   const [f, setF] = useState("الكل");
   const [confirmDelete, setConfirmDelete] = useState(null);
+  const [loadError, setLoadError] = useState("");
   const [deleteError, setDeleteError] = useState("");
   const [allLines, setAllLines] = useState([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    setLoadError("");
     Promise.all([
       api.getLines().then((data) => {
         const normalized = (Array.isArray(data) ? data : []).map((line) => ({
@@ -44,7 +46,10 @@ export function Lines() {
       }),
       new Promise((resolve) => setTimeout(resolve, 450)),
     ])
-      .catch(() => setAllLines([]))
+      .catch((err) => {
+        setAllLines([]);
+        setLoadError(err?.message || "تعذر تحميل الخطوط من الخادم.");
+      })
       .finally(() => setLoading(false));
   }, []);
 
@@ -89,7 +94,11 @@ export function Lines() {
           </button>
         </div>
       )}
-
+      {loadError && (
+        <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">
+          {loadError}
+        </div>
+      )}
       {confirmDelete && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-navy/20 bg-navy px-4 py-3 text-white shadow-sm">
           <div className="flex items-center gap-2.5 text-sm">
@@ -168,7 +177,7 @@ export function Lines() {
         />
       ) : (
         <div className="rounded-xl border border-line bg-white">
-          {allLines.length === 0 ? (
+          {loadError ? null : allLines.length === 0 ? (
             <Empty
               title={
                 f === "الكل"

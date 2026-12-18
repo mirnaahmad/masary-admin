@@ -17,6 +17,7 @@ export function DriverNew() {
   });
 
   const [errors, setErrors] = useState({});
+  const [createdLocked, setCreatedLocked] = useState(false);
   const [credentials, setCredentials] = useState(null);
   const [copied, setCopied] = useState(false);
   const [saveError, setSaveError] = useState("");
@@ -55,9 +56,9 @@ export function DriverNew() {
   const availableBuses = buses.filter((b) => {
     const busLine = b.line?.name ?? b.line_name ?? b.line;
     const busDriver = b.driver?.name ?? b.driver_name ?? b.driver;
-    const lineMatches =
-      form.line === "—" || busLine === form.line || busLine === "—";
-    return lineMatches && (!busDriver || busDriver === "—");
+    const lineMatches = form.line === "—" || !busLine || busLine === form.line;
+    const usable = !["معطل", "قيد الصيانة"].includes(b.status);
+    return usable && lineMatches && (!busDriver || busDriver === "—");
   });
 
   const handleChange = (key) => (e) => {
@@ -101,11 +102,16 @@ export function DriverNew() {
     if (!form.licenseExpiry) {
       newErrors.licenseExpiry = "يرجى تحديد تاريخ انتهاء الشهادة.";
     } else {
-      const today = new Date().toISOString().split("T")[0];
+      const d = new Date();
+      const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
       if (form.licenseExpiry <= today) {
         newErrors.licenseExpiry =
           "تاريخ الشهادة منتهي الصلاحية! يرجى إدخال شهادة سارية.";
       }
+    }
+
+    if (form.line !== "—" && !form.busId) {
+      newErrors.busId = "اختاري حافلة، فالسائق يرتبط بالخط عن طريقها.";
     }
 
     setErrors(newErrors);
@@ -149,6 +155,7 @@ export function DriverNew() {
         "";
 
       if (!username || !password) {
+        setCreatedLocked(true);
         setSaveError(
           "تم إنشاء السائق ولكن لم ترد بيانات الدخول من الخادم بشكل كامل.",
         );
@@ -156,6 +163,19 @@ export function DriverNew() {
       }
 
       setCredentials({ username, password });
+      const lineRecord = lines.find((l) => l.name === form.line);
+      if (lineRecord && payload.busId) {
+        try {
+          await api.transferDriver(created.id, {
+            line_id: lineRecord.id,
+            bus_id: payload.busId,
+          });
+        } catch (error) {
+          setSaveError(
+            `تم إنشاء السائق، لكن تعذر ربطه بالخط: ${error.message}`,
+          );
+        }
+      }
     } catch (error) {
       setSaveError(error.message || "تعذر إضافة السائق");
     } finally {
@@ -185,7 +205,10 @@ export function DriverNew() {
             <Btn variant="ghost" onClick={() => go("/drivers")}>
               إلغاء
             </Btn>
-            <Btn onClick={handleSaveAndGenerate} disabled={saving}>
+            <Btn
+              onClick={handleSaveAndGenerate}
+              disabled={saving || createdLocked}
+            >
               {saving ? "جارٍ الحفظ..." : "حفظ وتوليد الحساب"}
             </Btn>
           </>
@@ -260,7 +283,7 @@ export function DriverNew() {
                   ))}
                 </select>
               </Field>
-              <Field label="الحافلة">
+              <Field label="الحافلة" error={errors.busId}>
                 <select
                   className="inp"
                   value={form.busId}

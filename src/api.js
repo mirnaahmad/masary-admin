@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
-const BASE = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
+const ROOT = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+const BASE = ROOT && !ROOT.endsWith("/api") ? `${ROOT}/api` : ROOT;
 const wait = (ms = 700) => new Promise((r) => setTimeout(r, ms));
 
 function handleUnauthorized(path) {
@@ -13,6 +14,14 @@ function handleUnauthorized(path) {
   ) {
     window.location.href = "/login";
   }
+}
+
+function flattenErrors(value) {
+  if (value && typeof value === "object") {
+    return Object.values(value).flatMap(flattenErrors);
+  }
+  const text = String(value ?? "").trim();
+  return text ? [text] : [];
 }
 
 async function call(path, mock, opts = {}) {
@@ -28,7 +37,13 @@ async function call(path, mock, opts = {}) {
   };
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const r = await fetch(BASE + path, { ...opts, headers });
+  let r;
+  try {
+    r = await fetch(BASE + path, { ...opts, headers });
+  } catch {
+    throw new Error("تعذّر الاتصال بالخادم. تأكدي أن الـ Backend يعمل.");
+  }
+
   let body = null;
   try {
     body = await r.json();
@@ -51,6 +66,9 @@ async function call(path, mock, opts = {}) {
       licenseNumber: "رقم رخصة السواقة",
       licenseExpiry: "تاريخ انتهاء الشهادة",
       name: "الاسم",
+      fare: "التعرفة",
+      stops: "المحطات",
+      status: "الحالة",
       phone: "رقم الهاتف",
     };
 
@@ -62,13 +80,10 @@ async function call(path, mock, opts = {}) {
     if (body && typeof body === "object") {
       Object.entries(body).forEach(([field, value]) => {
         if (field === "ok") return;
-        const values = Array.isArray(value) ? value : [value];
-        values.forEach((message) => {
-          const text = String(message ?? "").trim();
-          if (!text) return;
-          const label = fieldLabels[field] || field;
-          fieldErrors.push(`${label}: ${text}`);
-        });
+        const label = fieldLabels[field] || field;
+        flattenErrors(value).forEach((text) =>
+          fieldErrors.push(`${label}: ${text}`),
+        );
       });
     }
 
@@ -102,44 +117,41 @@ function firstNumber(...values) {
 }
 
 export const api = {
-  login: (username, password) =>
-    call("/auth/login", null, {
-      method: "POST",
-      body: JSON.stringify({ username, password }),
-    }),
+  login: async (username, password) => {
+    const request = () =>
+      call("/auth/login", null, {
+        method: "POST",
+        body: JSON.stringify({ username, password }),
+      });
+    const result = await request();
+    if (!BASE || !result?.token) return result;
+    const check = await fetch(`${BASE}/auth/me`, {
+      headers: { Authorization: `Bearer ${result.token}` },
+    });
+    return check.status === 401 ? request() : result;
+  },
   me: () => call("/auth/me", null),
   logout: () => call("/auth/logout", null, { method: "POST" }),
   dashboard: async () => {
-    const [
-      overview,
-      tracking,
-      reportsSummary,
-      busesBody,
-      complaintsBody,
-      driversBody,
-    ] = await Promise.all([
-      call("/dashboard/overview", null),
-      call("/buses/live-tracking", { active_buses: [] }),
-      call("/reports/summary", null),
-      call("/buses", []),
-      call("/complaints", []),
-      call("/drivers", []),
-    ]);
+    const [overview, tracking, busesBody, complaintsBody, driversBody] =
+      await Promise.all([
+        call("/dashboard/overview", null),
+        call("/buses/live-tracking", { active_buses: [] }),
+        call("/buses", []),
+        call("/complaints", []),
+        call("/drivers", []),
+      ]);
 
-    if (!overview && !reportsSummary) {
+    if (!overview) {
       return { stats: [], buses: [] };
     }
 
-    const summary = reportsSummary?.data || reportsSummary || {};
     const todayRevenue = firstNumber(
       overview?.today_revenue,
       overview?.revenue_today,
       overview?.daily_revenue,
       overview?.revenue?.today,
       overview?.total_revenue_today,
-      summary?.today_revenue,
-      summary?.revenue_today,
-      summary?.daily_revenue,
     );
 
     const activeBuses = asArray(tracking);
@@ -147,23 +159,7 @@ export const api = {
     const complaints = asArray(complaintsBody);
     const drivers = asArray(driversBody);
 
-    let dismissedBrokenIds = [];
-    try {
-      dismissedBrokenIds = JSON.parse(
-        localStorage.getItem("dashboardDismissedBrokenBusIds") || "[]",
-      );
-    } catch {
-      dismissedBrokenIds = [];
-    }
-
-    const brokenBus = buses.find((bus) => {
-      const status = String(bus.status ?? bus.state ?? "").toLowerCase();
-      const busId = String(bus.id ?? bus.bus_id ?? "");
-      return (
-        !dismissedBrokenIds.map(String).includes(busId) &&
-        ["معطل", "broken", "offline", "inactive", "disabled"].includes(status)
-      );
-    });
+    const brokenBus = buses.find((bus) => bus.status === "معطل" && bus.line);
 
     const pendingComplaint = complaints.find((complaint) => {
       const status = String(
@@ -173,6 +169,7 @@ export const api = {
     });
 
     const congestionCandidate = null;
+    // const congestionCandidate = { id: 1, name: "اسم الخط" };
     const congestionLine = null;
 
     return {
@@ -414,20 +411,44 @@ export function useLoad(fn) {
   const fnRef = useRef(fn);
   fnRef.current = fn;
 
+  const reload = async () => {
+    try {
+      const data = await fnRef.current();
+      setS({ data, loading: false, error: null });
+      return data;
+    } catch (error) {
+      setS((prev) => ({
+        data: prev.data,
+        loading: false,
+        error: prev.data ? null : error,
+      }));
+      return null;
+    }
+  };
+
   useEffect(() => {
     let on = true;
-    const load = () => {
-      fnRef
-        .current()
-        .then((data) => on && setS({ data, loading: false, error: null }))
-        .catch((error) => on && setS({ data: null, loading: false, error }));
+    const run = async () => {
+      try {
+        const data = await fnRef.current();
+        if (on) setS({ data, loading: false, error: null });
+      } catch (error) {
+        if (on) {
+          setS((prev) => ({
+            data: prev.data,
+            loading: false,
+            error: prev.data ? null : error,
+          }));
+        }
+      }
     };
-    load();
-    const timer = setInterval(load, 10000);
+    run();
+    const timer = setInterval(run, 10000);
     return () => {
       on = false;
       clearInterval(timer);
     };
   }, []);
-  return s;
+
+  return { ...s, reload };
 }

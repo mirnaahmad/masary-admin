@@ -1,4 +1,3 @@
-// src/components/MapView.jsx
 import { useEffect } from "react";
 import {
   MapContainer,
@@ -7,101 +6,106 @@ import {
   CircleMarker,
   Tooltip,
   useMap,
+  useMapEvents,
 } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
 
 const cx = (...a) => a.filter(Boolean).join(" ");
-const ROUTE = [
-  [34.718, 36.7],
-  [34.725, 36.706],
-  [34.73, 36.715],
-  [34.735, 36.72],
-  [34.742, 36.726],
-];
+const HOMS = [34.7312, 36.7134];
 
-function MapViewSync({ center, route }) {
+function MapViewSync({ fitKey, points }) {
   const map = useMap();
   useEffect(() => {
-    if (Array.isArray(route) && route.length > 1) {
-      map.fitBounds(route, { padding: [30, 30], maxZoom: 15 });
+    if (points.length > 1) {
+      map.fitBounds(points, { padding: [30, 30], maxZoom: 15 });
     } else {
-      map.setView(center, 14);
+      map.setView(points[0] || HOMS, 14);
     }
-  }, [map, center, route]);
+  }, [map, fitKey]);
   return null;
 }
 
-export function MapView({ className, route = ROUTE, buses = [] }) {
+function ClickHandler({ onMapClick }) {
+  useMapEvents({
+    click: (e) => onMapClick?.([e.latlng.lat, e.latlng.lng]),
+  });
+  return null;
+}
+
+export function MapView({ className, route = [], buses = [], onMapClick }) {
   const safeRoute = Array.isArray(route)
     ? route.filter(
         (point) =>
           Array.isArray(point) &&
-          point.length >= 2 &&
           Number.isFinite(Number(point[0])) &&
           Number.isFinite(Number(point[1])),
       )
     : [];
 
-  const points = safeRoute.length ? safeRoute : ROUTE;
-  const center = points[Math.floor(points.length / 2)] || ROUTE[0];
   const safeBuses = Array.isArray(buses)
     ? buses.filter(
         (bus) =>
           Array.isArray(bus?.pos) &&
-          bus.pos.length >= 2 &&
           Number.isFinite(Number(bus.pos[0])) &&
           Number.isFinite(Number(bus.pos[1])),
       )
     : [];
 
+  const fitPoints = safeRoute.length ? safeRoute : safeBuses.map((b) => b.pos);
+  const fitKey = safeRoute.length
+    ? JSON.stringify(safeRoute)
+    : safeBuses.length
+      ? "buses"
+      : "empty";
+
   return (
     <div className={cx("isolate overflow-hidden rounded-xl", className)}>
       <MapContainer
-        center={center}
+        center={HOMS}
         zoom={14}
         scrollWheelZoom={false}
         className="h-full w-full"
-        style={{ minHeight: 260 }}
       >
         <TileLayer
-          attribution="&copy; OpenStreetMap"
+          attribution="&copy; OpenStreetMap contributors"
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
         <Polyline
-          positions={points}
+          positions={safeRoute}
           pathOptions={{ color: "#5BC41F", weight: 5 }}
         />
-        {points.map((p, i) => (
+        {safeRoute.map((p, i) => (
           <CircleMarker
             key={i}
             center={p}
-            radius={6}
+            radius={5}
             pathOptions={{
-              color: "#fff",
-              fillColor: "#0E1F3B",
+              color: "#0F223D",
+              fillColor: "#5BC41F",
               fillOpacity: 1,
               weight: 2,
             }}
           />
         ))}
-        {safeBuses.map((b) => (
+        {safeBuses.map((bus) => (
           <CircleMarker
-            key={b.id}
-            center={b.pos}
-            radius={10}
+            key={bus.id}
+            center={bus.pos}
+            radius={8}
             pathOptions={{
               color: "#fff",
-              fillColor: b.on ? "#7CF03A" : "#EF4444",
+              fillColor: bus.on === false ? "#94A3B8" : "#0F223D",
               fillOpacity: 1,
               weight: 2,
             }}
           >
-            <Tooltip permanent direction="top">
-              {b.plate || b.id}
+            <Tooltip direction="top" offset={[0, -6]}>
+              باص {bus.id}
             </Tooltip>
           </CircleMarker>
         ))}
-        <MapViewSync center={center} route={points} />
+        <MapViewSync fitKey={fitKey} points={fitPoints} />
+        <ClickHandler onMapClick={onMapClick} />
       </MapContainer>
     </div>
   );

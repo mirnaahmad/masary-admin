@@ -21,6 +21,7 @@ const map = {
   مغلقة: "gray",
   مسودة: "gray",
   احتياطي: "gray",
+  "قيد الصيانة": "amber",
 };
 
 export const Badge = ({ children, tone }) => (
@@ -185,6 +186,10 @@ export function Layout() {
       .getComplaints()
       .then((body) => {
         if (!active) return;
+        if (typeof body?.pendingCount === "number") {
+          setPendingComplaints(body.pendingCount);
+          return;
+        }
         const complaints = Array.isArray(body)
           ? body
           : body?.results || body?.data || body?.complaints || [];
