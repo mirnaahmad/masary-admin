@@ -53,7 +53,7 @@ const Search = ({ v, set, ph }) => (
 
 // نافذة نقل السائق من خط لخط أو حافلة لحافلة
 function TransferDriverModal({ driver, lines, buses, onClose, onSave }) {
-  const currentBusObj = buses.find((b) => b.driver === driver.name);
+  const currentBusObj = buses.find((b) => b.plate === driver.bus);
 
   const [selectedLine, setSelectedLine] = useState(driver.line || "—");
   const [selectedBusId, setSelectedBusId] = useState(
@@ -62,10 +62,13 @@ function TransferDriverModal({ driver, lines, buses, onClose, onSave }) {
 
   const busesOptions = buses.filter(
     (b) =>
-      (String(b.id) === String(selectedBusId) ||
-        b.driver === "—" ||
-        !b.driver) &&
+      (b.plate === driver.bus ||
+        (b.driver === "—" && !["معطل", "قيد الصيانة"].includes(b.status))) &&
       (selectedLine === "—" || b.line === selectedLine || b.line === "—"),
+    // (String(b.id) === String(selectedBusId) ||
+    //   b.driver === "—" ||
+    //   !b.driver) &&
+    // (selectedLine === "—" || b.line === selectedLine || b.line === "—"),
   );
 
   const handleConfirm = () => {
@@ -79,7 +82,11 @@ function TransferDriverModal({ driver, lines, buses, onClose, onSave }) {
       onClose={onClose}
       footer={
         <>
-          <Btn variant="lime" onClick={handleConfirm}>
+          <Btn
+            variant="lime"
+            disabled={selectedLine !== "—" && !selectedBusId}
+            onClick={handleConfirm}
+          >
             تأكيد النقل
           </Btn>
           <Btn variant="ghost" onClick={onClose}>
@@ -223,7 +230,7 @@ export function Drivers() {
     }
   };
 
-  // إيقاف حساب السائق
+  // حذف حساب السائق
   const executeDeactivate = async () => {
     if (!confirmDeactivate) return;
     try {
@@ -231,9 +238,9 @@ export function Drivers() {
       await api.deleteDriver(confirmDeactivate.id);
       await reload();
       setConfirmDeactivate(null);
-      setMsg(`تم إيقاف حساب السائق «${confirmDeactivate.name}» بنجاح.`);
+      setMsg(`تم حذف حساب السائق «${confirmDeactivate.name}» بنجاح.`);
     } catch (error) {
-      setErrorMsg(error.message || "تعذر إيقاف حساب السائق");
+      setErrorMsg(error.message || "تعذر حذف حساب السائق");
     }
   };
 
@@ -276,7 +283,7 @@ export function Drivers() {
         </div>
       )}
 
-      {/* شريط تأكيد الإيقاف */}
+      {/* شريط تأكيد الحذف */}
       {confirmDeactivate && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-navy/20 bg-navy px-4 py-3 text-white shadow-sm">
           <div className="flex items-center gap-2.5 text-sm">
@@ -284,9 +291,9 @@ export function Drivers() {
               !
             </span>
             <span>
-              هل تريدين إيقاف حساب السائق{" "}
+              هل تريدين حذف حساب السائق{" "}
               <strong className="text-lime">«{confirmDeactivate.name}»</strong>{" "}
-              وإزالته من القائمة؟
+              نهائياً؟
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -295,7 +302,7 @@ export function Drivers() {
               onClick={executeDeactivate}
               className="rounded-lg bg-lime px-3.5 py-1.5 text-xs font-bold text-navy transition hover:opacity-90"
             >
-              تأكيد الإيقاف
+              تأكيد الحذف
             </button>
             <button
               type="button"
@@ -379,7 +386,7 @@ export function Drivers() {
                 onClick={() => setConfirmDeactivate(d)}
                 className="rounded-lg border border-line bg-white px-2.5 py-1 text-xs font-medium text-slate-500 transition hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800"
               >
-                إيقاف
+                حذف
               </button>
             </div>,
           ]}

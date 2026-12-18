@@ -43,6 +43,10 @@ export function Login() {
         throw new Error(result?.message || "تعذر تسجيل الدخول");
       }
 
+      if (result.user?.role !== "super_admin") {
+        throw new Error("هذه اللوحة مخصصة لمدير النظام فقط");
+      }
+
       localStorage.setItem("token", result.token);
       localStorage.setItem("user", JSON.stringify(result.user));
       go("/");

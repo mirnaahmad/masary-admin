@@ -39,7 +39,7 @@ export function ComplaintDetail() {
           line: data?.line ?? data?.line_name ?? "—",
           bus: data?.bus ?? data?.bus_plate ?? "—",
           driver: data?.driver ?? data?.driver_name ?? "—",
-          ref: data?.ref ?? data?.reference ?? data?.tx ?? "—",
+          ref: data?.ref ?? data?.reference ?? data?.tx ?? "",
           decision: data?.decision ?? "",
           resolutionNote: data?.resolutionNote ?? data?.note ?? "",
           transactions: Array.isArray(data?.transactions)
@@ -61,22 +61,18 @@ export function ComplaintDetail() {
 
   const isFinancial = complaint?.cat === "مالية";
   const isClosed = complaint?.status === "مغلقة";
-  const hasTx =
-    Boolean(
-      complaint?.ref &&
-      String(complaint.ref).trim() !== "" &&
-      complaint.ref !== "—",
-    ) ||
-    (Array.isArray(complaint?.transactions) &&
-      complaint.transactions.length > 0);
+  const canRefund =
+    isFinancial &&
+    complaint?.transactions?.some(
+      (t) => t.id === complaint.ref && t.status === "ناجحة",
+    );
 
   const handleDecision = async (decisionType) => {
+    const shouldRefund = decisionType === "مقبولة" && canRefund;
     if (decisionType === "مرفوضة" && !note.trim()) {
       setErrorMsg("يرجى كتابة سبب الرفض في خانة الملاحظة للراكب قبل التأكيد.");
       return;
     }
-
-    const shouldRefund = isFinancial && decisionType === "مقبولة" && hasTx;
 
     const defaultNote =
       decisionType === "مقبولة"
@@ -140,9 +136,7 @@ export function ComplaintDetail() {
               disabled={saving}
               onClick={() => handleDecision("مقبولة")}
             >
-              {isFinancial && hasTx
-                ? "قبول وإرجاع المبلغ"
-                : "قبول ومعالجة الشكوى"}
+              {canRefund ? "قبول وإرجاع المبلغ" : "قبول ومعالجة الشكوى"}
             </Btn>
             <Btn
               disabled={saving}
@@ -269,7 +263,7 @@ export function ComplaintDetail() {
               <dt className="text-xs text-slate-400">السائق المعني</dt>
               <dd>{complaint.driver}</dd>
             </div>
-            {complaint.ref && (
+            {complaint.ref && complaint.ref !== "—" && (
               <div>
                 <dt className="text-xs text-slate-400">
                   رقم المرجع / المعاملة

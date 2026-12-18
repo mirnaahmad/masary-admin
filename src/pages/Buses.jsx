@@ -179,7 +179,7 @@ function BusForm({ bus, list, lines, onSave, onClose }) {
           </Field>
           <Field label="الحالة">
             <select className="inp" value={b.status} onChange={set("status")}>
-              {["أونلاين", "معطل", "احتياطي"].map((s) => (
+              {["أونلاين", "معطل", "احتياطي", "قيد الصيانة"].map((s) => (
                 <option key={s}>{s}</option>
               ))}
             </select>
@@ -390,7 +390,7 @@ export function Buses() {
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <Search v={q} set={setQ} ph="ابحث برقم الباص أو اللوحة أو الخط..." />
           <Chips
-            items={["الكل", "أونلاين", "معطل", "احتياطي"]}
+            items={["الكل", "أونلاين", "معطل", "احتياطي", "قيد الصيانة"]}
             value={f}
             onChange={setF}
           />
@@ -431,7 +431,7 @@ export function Buses() {
               >
                 حذف
               </button>
-              {b.status === "معطل" && (
+              {b.status === "معطل" && b.line !== "—" && (
                 <button
                   type="button"
                   onClick={() => setRe(b)}
